@@ -1,0 +1,32 @@
+name: leha-telegram-moderator
+
+services:
+  bot:
+    build: .
+    container_name: leha-telegram-moderator
+    env_file:
+      - .env
+    environment:
+      DB_PATH: /app/data/moderator.sqlite3
+      DEBUG_MESSAGE_PAYLOAD: "0"
+      LOG_LEVEL: CRITICAL
+    logging:
+      driver: "none"
+    restart: unless-stopped
+    init: true
+    mem_limit: 128m
+    cpus: "0.25"
+    pids_limit: 64
+    volumes:
+      - leha_telegram_moderator_data:/app/data
+    labels:
+      - "traefik.enable=false"
+      - "com.fabulosus.owner=leha"
+      - "com.fabulosus.project=telegram-moderator"
+
+volumes:
+  leha_telegram_moderator_data:
+    name: leha-telegram-moderator-data
+    labels:
+      - "com.fabulosus.owner=leha"
+      - "com.fabulosus.project=telegram-moderator"
