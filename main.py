@@ -59,22 +59,64 @@ ALLOWED_API_METHODS = frozenset({
 })
 
 
+class TelegramAPIError(RuntimeError):
+    def __init__(self, description, error_code=None, retry_after=None):
+        super().__init__(description)
+        self.error_code = error_code
+        self.retry_after = retry_after
+
+
 def api(method, payload=None, timeout=45):
     if method not in ALLOWED_API_METHODS:
         raise ValueError(f"Telegram API method is forbidden: {method}")
     body = json.dumps(payload or {}).encode()
     req = urllib.request.Request(API + method, data=body, headers={"Content-Type": "application/json"})
+    http_status = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             result = json.loads(response.read())
     except urllib.error.HTTPError as exc:
+        http_status = exc.code
         try:
             result = json.loads(exc.read())
         except Exception:
-            raise RuntimeError(f"Telegram HTTP {exc.code}") from exc
+            result = {"ok": False, "description": f"Telegram HTTP {exc.code}"}
     if not result.get("ok"):
-        raise RuntimeError(result.get("description", "Telegram API error"))
+        raise TelegramAPIError(result.get("description", "Telegram API error"),
+                               result.get("error_code", http_status),
+                               (result.get("parameters") or {}).get("retry_after"))
     return result["result"]
+
+
+# Bounded diagnostics in memory only; never retain message text or write logs.
+deletion_health = {"recovered_retries": 0, "last_failure": None}
+
+
+def delete_message_with_retry(message):
+    payload = {"chat_id": message["chat"]["id"], "message_id": message["message_id"]}
+    for attempt in range(3):
+        try:
+            api("deleteMessage", payload, timeout=12)
+            if attempt:
+                deletion_health["recovered_retries"] += 1
+            return
+        except Exception as exc:
+            delay = 1 << attempt
+            retryable = isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError))
+            if isinstance(exc, TelegramAPIError):
+                retryable = exc.error_code == 429 or (
+                    isinstance(exc.error_code, int) and 500 <= exc.error_code < 600)
+                if exc.retry_after is not None:
+                    delay = exc.retry_after
+            # Honor Telegram's delay, but do not stall the polling loop for minutes.
+            if (not retryable or attempt == 2 or not isinstance(delay, (int, float))
+                    or not 0 <= delay <= 30):
+                deletion_health["last_failure"] = {
+                    **payload, "user_id": message.get("from", {}).get("id"),
+                    "at": time.time(), "error": str(exc)[:500],
+                }
+                raise
+            time.sleep(delay)
 
 
 def send(chat_id, text, markup=None):
@@ -273,6 +315,16 @@ def check_access():
             lines.append(f"\n{title} ({cid})\nНе удалось проверить права: {exc}")
     if not chats:
         lines.append("\nГруппы ещё не обнаружены. Добавьте бота администратором и напишите в группе.")
+    lines.append(f"\nУдалений после повторной попытки: {deletion_health['recovered_retries']}")
+    failure = deletion_health["last_failure"]
+    if failure:
+        stamp = datetime.fromtimestamp(failure["at"], timezone(timedelta(hours=3)))
+        lines.append(f"\nПоследняя ошибка удаления ({stamp:%d.%m %H:%M:%S} МСК):\n"
+                     f"ID {failure['user_id']}, чат {failure['chat_id']}, сообщение {failure['message_id']}\n"
+                     f"{failure['error']}")
+    else:
+        lines.append("Неустранённых ошибок удаления с запуска не было.")
+    lines.append("Диагностика хранится только до перезапуска, без текста сообщений и записи на диск.")
     lines.append("\nДля модерации других ботов включите Bot-to-Bot Communication Mode в @BotFather. "
                  "Эта настройка не проверяется этой кнопкой. Для получения обычных сообщений других ботов "
                  "наш бот должен быть администратором или иметь выключенный Group Privacy.")
@@ -586,7 +638,7 @@ def moderate(message):
         if notify:
             notify_before_delete(message, mode, watched[0])
         try:
-            api("deleteMessage", {"chat_id": chat["id"], "message_id": message["message_id"]})
+            delete_message_with_retry(message)
         except Exception as exc:
             logging.warning("Could not delete message %s: %s", message.get("message_id"), exc)
         else:

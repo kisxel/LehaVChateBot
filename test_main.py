@@ -68,7 +68,7 @@ class RichMessageTests(unittest.TestCase):
             changed = copy.deepcopy(LEADERBOARD)
             changed['rich_message']['blocks'][0]['text'] = 'Другой заголовок'
             main.handle_update({'edited_message': changed})
-            api.assert_called_once_with('deleteMessage', {'chat_id': -1003377952473, 'message_id': 1628})
+            api.assert_called_once_with('deleteMessage', {'chat_id': -1003377952473, 'message_id': 1628}, timeout=12)
             api.reset_mock()
             with main.db() as conn:
                 conn.execute("UPDATE sender_modes SET mode='delete'")
@@ -132,7 +132,7 @@ class NotificationTests(unittest.TestCase):
         message = copy.deepcopy(self.message)
         message.pop('text')
         message['rich_message'] = {'blocks': [{'type': 'heading', 'text': 'Заголовок'}]}
-        def fail_copy(method, payload=None):
+        def fail_copy(method, payload=None, **kwargs):
             if method == 'copyMessage':
                 raise RuntimeError('cannot copy')
         with patch.object(main, 'api', side_effect=fail_copy) as api:
@@ -140,7 +140,7 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in api.call_args_list], ['sendMessage', 'deleteMessage'])
             self.assertIn('Заголовок', api.call_args_list[0].args[1]['text'])
         with patch.object(main, 'api') as api:
-            api.side_effect = lambda method, payload=None: (_ for _ in ()).throw(RuntimeError('unavailable')) if method == 'sendMessage' else None
+            api.side_effect = lambda method, payload=None, **kwargs: (_ for _ in ()).throw(RuntimeError('unavailable')) if method == 'sendMessage' else None
             main.moderate(message)
             self.assertEqual(api.call_args_list[-1].args[0], 'deleteMessage')
 
@@ -157,7 +157,7 @@ class NotificationTests(unittest.TestCase):
             self.assertIn('Собираюсь удалить', payload['caption'])
             self.assertIn('Оригинальная подпись', payload['caption'])
             self.assertEqual(payload['chat_id'], main.OWNER_ID)
-        def fail_copy(method, payload=None):
+        def fail_copy(method, payload=None, **kwargs):
             if method == 'copyMessage':
                 raise RuntimeError('cannot copy')
         with patch.object(main, 'api', side_effect=fail_copy) as api:
